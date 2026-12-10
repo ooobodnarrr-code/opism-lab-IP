@@ -1,40 +1,663 @@
-# Network layer lab stand (ОПІСМ, Topic 7)
+<!--
+Бланк звіту до лабораторної роботи «Мережевий рівень».
+Скопіювати цей файл у власний публічний репозиторій звіту як README.md і заповнити.
+Вивід команд вставляти текстом у блоки коду, а не знімками екрана.
+Порожні поля не допускаються: якщо щось не вдалося, записати, що саме і чому.
+-->
 
-Same workflow as the DNS, TLS and transport stands: one Docker image, one generated compose file,
-the student works in a ttyd terminal on port 7001.
+# Лабораторна робота 4. Мережевий рівень
 
-Student mode (Codespaces, repository root):
+| Поле | Значення |
+|---|---|
+| ПІБ |Боднар Олександра |
+| Група | КБ 2.02|
+| Ідентифікатор | cs-202-02|
+| Дата виконання | 10.12.2026|
+| Середовище | GitHub Codespaces  |
 
-    python3 gen.py --student <id> --salt opism-2026
-    ./up.sh
+## Параметри варіанта
 
-Instructor: `python3 gen.py --answers students.csv` writes the variants of a group to
-`stand/instructor/answers.csv` (no stand). A single variant: `python3 -c "import gen; print(gen.variant('s07', 'opism-2026'))"`.
+<!-- Переписати з картки stand/cards/<id>.md. -->
 
-There is no group mode. Each student has an isolated topology (six containers, four networks), and the
-address plans of different students overlap, which Docker does not allow on one host.
+| Параметр | Значення |
+|---|---|
+| `srv` |198.51.100.227 |
+| `vpn` |192.168.35.79 |
+| Корпоративна мережа |172.22.0.0/16 |
+| `intra` |172.22.114.186 |
+| Службова адреса стенда | 192.168.35.126|
+| T1 … T6 | T1 `198.51.100.175`, T2 `198.51.100.87`, T3 `192.0.2.199`, T4 `198.51.100.169`, T5 `198.51.100.214`, T6 `198.51.100.11`  |
 
-Files:
-- image/        Dockerfile, entrypoint (roles pc, home, isp, vpn, srv, intra), lgd.py (looking glass), srvd.py, shell helpers
-- templates/    compose file and the variant card
-- gen.py        variant(id, salt) -> stand/ (compose.yaml, cards/, student.json)
-- check.py      smoke test, changes nothing on pc
-- up.sh         start + Codespaces bridge-filtering fix + smoke test
-- лб4-мережа-методичка.md, лб4-мережа-бланк.md   for students
+<!-- Якщо стенд перезапускався під час роботи, вказати, після якого завдання. -->
 
-Topology (addresses depend on the variant):
+## Завдання 1. Власна адреса і таблиця маршрутів
 
-    pc --- lan --- home ==NAT== wan /29 --- isp --- dc /24 --- srv (+4 extra addresses)
-             \--- vpn --- corp link /24 (MTU of vpn's side is narrower) --- intra
+Вивід кроків 1.1, 1.3 і 1.4:
+1.1
+```
+root@pc:/lab/work# ip -br -4 addr
+ip route
+lo               UNKNOWN        127.0.0.1/8 
+eth0@if13        UP             192.168.35.114/26 
+default via 192.168.35.65 dev eth0 
+192.168.35.64/26 dev eth0 proto kernel scope link src 192.168.35.114 
 
-- lan: 192.168.X.Y/24../27; home is the first host, Docker's own bridge address the last one.
-- home: MASQUERADE to wan, DNAT of one TCP port of the variant to pc; MTU of wan0 from the variant.
-- isp: routes 192.0.2.0/24 to srv (srv forwards, its default is isp -> routing loop), DROP and
-  REJECT (admin-prohibited) for two addresses; MTU of cust0 = wan MTU; no default route.
-- srv: HTTP /, /whoami, /connect?port=N (connects back to the client address), /big.bin, POST;
-  ICMP echo dropped for one address; one address of the dc net is unused (host unreachable).
-- vpn: corp0 MTU of the variant, and it drops its own ICMP fragmentation-needed: PMTU black hole.
-- Routers: ip_forward, no redirects, no ICMP rate limit (compose sysctls).
-- Looking glass: `lg <home|isp|vpn> <addr|link|route|nat|conntrack|filter>` from pc; isp shows no filter rules.
+```
+1.3
+```
+root@pc:/lab/work# ip route get $VPN
+ip route get $SRV
+ip route get $INTRA
+ping -c 2 $VPN
+ping -c 2 $SRV
+192.168.35.79 dev eth0 src 192.168.35.114 uid 0 
+    cache 
+198.51.100.227 via 192.168.35.65 dev eth0 src 192.168.35.114 uid 0 
+    cache 
+172.22.114.186 via 192.168.35.65 dev eth0 src 192.168.35.114 uid 0 
+    cache 
+PING 192.168.35.79 (192.168.35.79) 56(84) bytes of data.
+64 bytes from 192.168.35.79: icmp_seq=1 ttl=64 time=0.068 ms
+64 bytes from 192.168.35.79: icmp_seq=2 ttl=64 time=0.051 ms
 
-Never edit files in stand/ by hand; regenerate instead. stand/students/<id>/work survives regeneration.
+--- 192.168.35.79 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1034ms
+rtt min/avg/max/mdev = 0.051/0.059/0.068/0.008 ms
+PING 198.51.100.227 (198.51.100.227) 56(84) bytes of data.
+64 bytes from 198.51.100.227: icmp_seq=1 ttl=62 time=0.121 ms
+64 bytes from 198.51.100.227: icmp_seq=2 ttl=62 time=0.083 ms
+
+--- 198.51.100.227 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1022ms
+rtt min/avg/max/mdev = 0.083/0.102/0.121/0.019 ms
+```
+1.4
+```
+root@pc:/lab/work# lg home addr; lg home route
+lg isp addr; lg isp route
+lo               UNKNOWN        127.0.0.1/8 
+wan0@if14        UP             100.123.219.74/29 
+lan0@if15        UP             192.168.35.65/26 
+default via 100.123.219.73 dev wan0 
+100.123.219.72/29 dev wan0 proto kernel scope link src 100.123.219.74 
+192.168.35.64/26 dev lan0 proto kernel scope link src 192.168.35.65 
+lo               UNKNOWN        127.0.0.1/8 
+cust0@if16       UP             100.123.219.73/29 
+dc0@if17         UP             198.51.100.1/24 
+100.123.219.72/29 dev cust0 proto kernel scope link src 100.123.219.73 
+192.0.2.0/24 via 198.51.100.227 dev dc0 
+198.51.100.0/24 dev dc0 proto kernel scope link src 198.51.100.1 
+
+```
+
+Розрахунок для власної адреси (крок 1.2), хід розрахунку:Для адреси 192.168.35.114/26 межа префікса проходить у четвертому байті. Кількість вузлових бітів: k = 8 × 4 - 26 = 6. Розмір блоку: 2^6 = 64. Маска: 255.255.255.192. Найбільше число, кратне 64 і не більше за 114, це 64. Тому адреса мережі: 192.168.35.64. Широкомовна адреса: 192.168.35.127. Кількість доступних адрес вузлів: 2^6 - 2 = 62. Діапазон адрес: від 192.168.35.65 до 192.168.35.126. Адреса VPN (192.168.35.79) і службова адреса (192.168.35.126) належать моїй мережі.
+
+| Показник | Значення |
+|---|---|
+| Адреса і префікс `pc` |192.168.35.114/26 |
+| Маска |255.255.255.192 |
+| Адреса мережі |192.168.35.64 |
+| Широкомовна адреса .192.168.35.127| |
+| Кількість адрес вузлів |62 |
+| Чи належить мережі адреса `vpn` |так (192.168.35.79)|
+| Чи належить мережі службова адреса | так(192.168.35.126)|
+| Шлюз за замовчуванням |192.168.35.65 |
+
+| Адреса | Маршрут, обраний ядром | Наступний вузол | TTL у відповіді `ping` |
+|---|---|---|---|
+| `vpn` |eth0, без шлюзу |vpn (192.168.35.79) |64 |
+| `srv` |192.168.35.65, інтерфейс eth0 |home (192.168.35.65)| 62 |
+| `intra` |192.168.35.65, інтерфейс eth0|home (192.168.35.65) | — |
+
+| Маршрутизатор | Інтерфейс | Адреса і префікс | Мережа |
+|---|---|---|---|
+| home |wan0 |100.123.219.74/29 |100.123.219.72/29 |
+| home |lan |192.168.35.65/26 |192.168.35.64/26 |
+| isp |cust |100.123.219.73/29 |100.123.219.72/29 |
+| isp |dc |198.51.100.1/24 |198.51.100.0/24 |
+
+1. Чому для адреси `vpn` у виводі `ip route get` немає слова `via`, а для `srv` є?
+Адреса vpn належить до моєї локальної мережі 192.168.35.64/26, тому комп'ютер може звернутися до нього безпосередньо через інтерфейс eth0. Саме тому у виводі немає via.
+Адреса srv (198.51.100.227) знаходиться за межами моєї локальної мережі, тому пакети до неї надсилаються через шлюз 192.168.35.65. Через це у виводі є слово via.
+
+2. Відповідь від `vpn` прийшла з TTL 64, від `srv` — з меншим. Скільки маршрутизаторів на шляху відповіді від `srv`? Покажіть розрахунок.
+У результатах ping відповідь від vpn прийшла з TTL 64, а від srv з TTL 62. Якщо початкове значення TTL на сервері srv було 64, то за час проходження відповіді воно зменшилося на 2.
+
+Розрахунок: 64 - 62 = 2.
+Отже, від srv пройшла через 2 маршрутизатори.
+3. Скільки адрес вашої мережі залишаються вільними для нових вузлів? Які зайняті адреси ви врахували?
+Моя мережа має префікс /26, тому в ній є 62 доступні адреси для вузлів. Я врахувала такі зайняті адреси: комп'ютер pc (192.168.35.114), маршрутизатор home (192.168.35.65), маршрутизатор vpn (192.168.35.79) та службову адресу стенда (192.168.35.126).
+
+Розрахунок: 62 - 4 = 58.
+Тому для нових вузлів залишається 58 вільних адрес.
+## Завдання 2. Шлях пакета
+
+Вивід кроків 2.1 і 2.2:
+
+```
+root@pc:/lab/work# for t in 1 2 3; do ping -c 1 -W 2 -t $t $SRV | sed -n 2p; done
+From 192.168.35.65 icmp_seq=1 Time to live exceeded
+From 100.123.219.73 icmp_seq=1 Time to live exceeded
+64 bytes from 198.51.100.227: icmp_seq=1 ttl=62 time=0.086 ms
+
+root@pc:/lab/work# traceroute -n $SRV
+traceroute to 198.51.100.227 (198.51.100.227), 30 hops max, 60 byte packets
+ 1  192.168.35.65  0.048 ms  0.014 ms  0.013 ms
+ 2  100.123.219.73  0.041 ms  0.024 ms  0.021 ms
+ 3  198.51.100.227  0.041 ms  0.030 ms  0.035 ms
+
+```
+
+| Крок | Адреса з трасування | Маршрутизатор або вузол | Інтерфейс (`lan0`, `wan0`, …) |
+|---|---|---|---|
+| 1 |192.168.35.65 | home|lan0 |
+| 2 |100.123.219.73 |isp |cust0|
+| 3 |	198.51.100.227|srv | -|
+
+1. Чому на кроці 2 трасування показано адресу `isp` у каналі з `home`, а не його адресу в мережі сервера?
+На другому кроці показано адресу 100.123.219.73, тому що це адреса інтерфейсу cust0 маршрутизатора isp, який з'єднаний із home.
+У виводі lg isp addr це видно:
+```
+cust0@if16       UP             100.123.219.73/29
+dc0@if17         UP             198.51.100.1/24
+```
+Маршрутизатор isp має два інтерфейси, але у відповіді на трасування показується адреса того інтерфейсу, з якого він надсилає повідомлення назад до комп'ютера. Тому ми бачимо 100.123.219.73, а не 198.51.100.1.
+2. Пакет із TTL 3 отримав відповідь від самого сервера, а не повідомлення Time Exceeded. Чому?
+Тому що до сервера потрібно пройти лише через два маршрутизатори: home та isp. Після проходження цих двох маршрутизаторів TTL зменшується з 3 до 1. Пакет доходить до сервера, тому сервер відповідає, а повідомлення Time Exceeded не виникає.
+3. Маршрутизатор `vpn` перебуває у вашій мережі. Чому його немає в трасуванні до `srv`?
+Маршрутизатор `vpn` не бере участі в цьому маршруті, тому що для доступу до сервера `srv` комп'ютер використовує шлюз `home`. Маршрутизатор `vpn` потрібен для доступу до корпоративної мережі, а не до сервера `srv`.
+## Завдання 3. Статичний маршрут і перетин підмереж
+
+Вивід кроків 3.1 і 3.2:
+
+```
+root@pc:/lab/work# ping -c 2 -W 2 $INTRA
+traceroute -n -m 4 $INTRA
+PING 172.22.114.186 (172.22.114.186) 56(84) bytes of data.
+From 100.123.219.73 icmp_seq=1 Destination Net Unreachable
+From 100.123.219.73 icmp_seq=2 Destination Net Unreachable
+
+--- 172.22.114.186 ping statistics ---
+2 packets transmitted, 0 received, +2 errors, 100% packet loss, time 1016ms
+
+traceroute to 172.22.114.186 (172.22.114.186), 4 hops max, 60 byte packets
+ 1  192.168.35.65  0.065 ms  0.027 ms  0.011 ms
+ 2  * * *
+ 3  * * *
+ 4  * * *
+
+root@pc:/lab/work# ip route add 172.22.0.0/16 via 192.168.35.79
+ip route
+ip route get 172.22.114.186
+ping -c 2 172.22.114.186
+traceroute -n 172.22.114.186
+curl -s http://172.22.114.186/
+default via 192.168.35.65 dev eth0 
+172.22.0.0/16 via 192.168.35.79 dev eth0 
+192.168.35.64/26 dev eth0 proto kernel scope link src 192.168.35.114 
+172.22.114.186 via 192.168.35.79 dev eth0 src 192.168.35.114 uid 0 
+    cache 
+PING 172.22.114.186 (172.22.114.186) 56(84) bytes of data.
+64 bytes from 172.22.114.186: icmp_seq=1 ttl=63 time=0.089 ms
+64 bytes from 172.22.114.186: icmp_seq=2 ttl=63 time=0.066 ms
+
+--- 172.22.114.186 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 1005ms
+rtt min/avg/max/mdev = 0.066/0.077/0.089/0.011 ms
+traceroute to 172.22.114.186 (172.22.114.186), 30 hops max, 60 byte packets
+ 1  192.168.35.79  0.054 ms  0.014 ms  0.012 ms
+ 2  172.22.114.186  0.030 ms  0.019 ms  0.019 ms
+intra 172.22.114.186
+```
+
+Вивід кроку 3.3:
+
+```
+root@pc:/lab/work# ip link add ov0 type veth peer name ov1
+ip addr add 198.51.100.200/24 dev ov0
+ip link set ov0 up; ip link set ov1 up
+ip route
+ip route get 198.51.100.227
+ping -c 3 -W 4 198.51.100.227
+ping -c 1 172.22.114.186 | sed -n 2p
+curl -sS -m 5 http://198.51.100.227/
+default via 192.168.35.65 dev eth0 
+172.22.0.0/16 via 192.168.35.79 dev eth0 
+192.168.35.64/26 dev eth0 proto kernel scope link src 192.168.35.114 
+198.51.100.0/24 dev ov0 proto kernel scope link src 198.51.100.200 
+198.51.100.227 dev ov0 src 198.51.100.200 uid 0 
+    cache 
+PING 198.51.100.227 (198.51.100.227) 56(84) bytes of data.
+From 198.51.100.200 icmp_seq=1 Destination Host Unreachable
+From 198.51.100.200 icmp_seq=2 Destination Host Unreachable
+From 198.51.100.200 icmp_seq=3 Destination Host Unreachable
+
+--- 198.51.100.227 ping statistics ---
+3 packets transmitted, 0 received, +3 errors, 100% packet loss, time 2047ms
+pipe 3
+64 bytes from 172.22.114.186: icmp_seq=1 ttl=63 time=0.069 ms
+curl: (7) Failed to connect to 198.51.100.227 port 80 after 3062 ms: Couldn't connect to server
+
+root@pc:/lab/work# ip link del ov0
+ping -c 1 198.51.100.227 | sed -n 2p
+64 bytes from 198.51.100.227: icmp_seq=1 ttl=62 time=0.111 ms
+
+```
+
+| Показник | До маршруту (3.1) | Після маршруту (3.2) | З інтерфейсом `ov0` (3.3) |
+|---|---|---|---|
+| Маршрут до `intra` за `ip route get` |	Через 192.168.35.65 (home) |Через 192.168.35.79 (vpn)| Через 192.168.35.79 (vpn) |
+| Результат `ping` до `intra` |- |2 відповіді, 0% втрат |1 відповідь, успішно|
+| Хто надіслав повідомлення ICMP (якщо було) |100.123.219.73 (isp) |-|- |
+| Маршрут до `srv` за `ip route get` | — | — |Через ov0, джерело 198.51.100.200 |
+| Результат `ping` до `srv` | — | — |	Недоступний, 3 повідомлення Destination Host Unreachable |
+
+Команда додавання маршруту (як виконано):ip route add 172.22.0.0/16 via 192.168.35.79(3.2) Комп'ютер намагався дістатися до корпоративної мережі через звичайний шлюз home. Після виконання команди він почав надсилати пакети до мережі 172.22.0.0/16 через VPN.
+
+Адреса, призначена `ov0`, і чому її обрано:198.51.100.200/24(3.3)
+1. Вона належить до мережі 198.51.100.0/24.
+2. Вона не збігається з адресою сервера 198.51.100.227.
+3. Вона не збігається з іншими адресами з картки твого варіанта.
+
+1. Хто надіслав повідомлення Destination Net Unreachable у кроці 3.1? Поясніть за таблицями маршрутів кроку 1.4, чому саме цей вузол.
+Повідомлення Destination Net Unreachable надіслав маршрутизатор isp з адреси 100.123.219.73. Пакети до корпоративної мережі спочатку проходили через маршрутизатор home, оскільки його маршрут за замовчуванням вказував на isp. У таблиці маршрутів isp не було маршруту до мережі 172.22.0.0/16, тому він не міг переслати пакети до сервера intra і повідомив про недоступність мережі.
+
+2. Чому після додавання маршруту трасування до `intra` має два кроки, а TTL відповіді — 63?
+Після додавання статичного маршруту пакети до корпоративної мережі почали проходити через VPN-маршрутизатор 192.168.35.79. Тому трасування показало два кроки: перший це VPN, другий це сервер intra з адресою 172.22.114.186. TTL відповіді дорівнює 63, оскільки початкове значення було 64, а під час проходження через один маршрутизатор зменшилося на одиницю.
+3. У кроці 3.3 повідомлення Destination Host Unreachable надійшло з адреси, що належить вашому вузлу. Чому?
+Повідомлення Destination Host Unreachable надійшло з адреси 198.51.100.200, оскільки це адреса створеного мною інтерфейсу ov0. Після його налаштування комп'ютер почав шукати сервер srv безпосередньо через цей інтерфейс, але не зміг його знайти. Тому повідомлення про недоступність сформував сам мій вузол.
+4. Чому `srv` став недоступним, а `intra` і решта адрес — ні?
+Сервер srv став недоступним, оскільки його адреса 198.51.100.227 належить до мережі 198.51.100.0/24, для якої після створення ov0 з'явився новий маршрут через цей інтерфейс. Комп'ютер почав надсилати пакети до сервера через ov0, але не зміг його знайти. Сервер intra залишився доступним, оскільки для корпоративної мережі 172.22.0.0/16 продовжував діяти окремий статичний маршрут через VPN. Інші адреси, які не належать до мережі 198.51.100.0/24, продовжили використовувати свої маршрути.
+5. Запропонуйте, як повернути доступ до `srv`, не видаляючи `ov0` і не змінюючи його адресу. Яке правило вибору маршруту ви використали?
+Щоб повернути доступ до сервера srv, можна додати окремий маршрут до його адреси через маршрутизатор home:
+```
+ip route add 198.51.100.227/32 via 192.168.35.65
+```
+Для цього використовується правило найдовшого префікса. Маршрут /32 стосується лише однієї конкретної IP-адреси, тому він має перевагу над маршрутом /24, який охоплює всю мережу. У результаті пакети до srv надсилатимуться через home, а для інших адрес мережі 198.51.100.0/24 залишиться маршрут через ov0.
+
+## Завдання 4. Трансляція адрес
+
+Вивід кроків 4.1 і 4.2:
+
+```
+ 
+root@pc:/lab/work# curl -s -w "local %{local_ip}:%{local_port}\n" http://$SRV/whoami
+lg home conntrack | grep "dport=80 "
+client 100.123.219.74:59564
+server 198.51.100.227:80
+local 192.168.35.114:59564
+tcp      6 119 TIME_WAIT src=192.168.35.114 dst=198.51.100.227 sport=59564 dport=80 src=198.51.100.227 dst=100.123.219.74 sport=80 dport=59564 [ASSURED] mark=0 use=1
+
+root@pc:/lab/work# lg home nat
+-P PREROUTING ACCEPT
+-P INPUT ACCEPT
+-P OUTPUT ACCEPT
+-P POSTROUTING ACCEPT
+-A PREROUTING -i wan0 -p tcp -m tcp --dport 9287 -j DNAT --to-destination 192.168.35.114:9287
+-A POSTROUTING -o wan0 -j MASQUERADE
+
+```
+
+Вивід кроку 4.3:
+
+```
+root@pc:/lab/work# P=9287
+timeout 8 tcpdump -ni eth0 "tcp[tcpflags] & tcp-syn != 0 and (port $P or port $((P+1)))" > t4.txt 2>/dev/null &
+sleep 1
+timeout 6 nc -l $P > nc1.txt &
+timeout 6 nc -l $((P+1)) > nc2.txt &
+sleep 0.5
+curl -s "http://$SRV/connect?port=$P"
+curl -s "http://$SRV/connect?port=$((P+1))"
+wait
+echo "nc1: $(cat nc1.txt)"; echo "nc2: $(cat nc2.txt)"
+cat t4.txt
+[1] 116
+[2] 119
+[3] 120
+connect 100.123.219.74:9287: connected
+[2]-  Done                    timeout 6 nc -l $P > nc1.txt
+connect 100.123.219.74:9288: refused
+[1]-  Exit 124                timeout 8 tcpdump -ni eth0 "tcp[tcpflags] & tcp-syn != 0 and (port $P or port $((P+1)))" > t4.txt 2> /dev/null
+[3]+  Exit 124                timeout 6 nc -l $((P+1)) > nc2.txt
+nc1: srv 27139fa7
+nc2: 
+18:34:25.118049 IP 198.51.100.227.42674 > 192.168.35.114.9287: Flags [S], seq 709950855, win 64240, options [mss 1460,sackOK,TS val 1346166395 ecr 0,nop,wscale 7], length 0
+18:34:25.118058 IP 192.168.35.114.9287 > 198.51.100.227.42674: Flags [S.], seq 4294567951, ack 709950856, win 65160, options [mss 1460,sackOK,TS val 495832203 ecr 1346166395,nop,wscale 7], length 0
+```
+
+| Показник | Значення |
+|---|---|
+| Адреса і порт клієнта за `curl` (локально) |192.168.35.114:59564 |
+| Адреса і порт клієнта за `srv` |100.123.219.74:59564 |
+| Що змінено при трансляції |IP-адресу 192.168.35.114 замінено на 100.123.219.74, порт 59564 не змінився |
+| Переадресований порт `P` |9287|
+| Результат `/connect` на порт `P` |connected|
+| Рядок, отриманий `nc` на порту `P` |srv 27139fa7 |
+| Результат `/connect` на порт `P + 1` |refused |
+
+Запис таблиці трансляцій з кроку 4.1:tcp 6 119 TIME_WAIT src=192.168.35.114 dst=198.51.100.227 sport=59564 dport=80 src=198.51.100.227 dst=100.123.219.74 sport=80 dport=59564 [ASSURED] mark=0 use=1
+
+| Четвірка | Адреса відправника | Порт відправника | Адреса одержувача | Порт одержувача |
+|---|---|---|---|---|
+| Перша |192.168.35.114 |59564 |198.51.100.227 |80 |
+| Друга |192.51.100.227 |80 |100.123.219.74|59564 |
+
+1. Поясніть, що описує кожна з двох четвірок запису і як `home` використовує другу.
+
+Перша четвірка запису описує початкове з'єднання: адресу та порт комп'ютера і адресу та порт сервера srv. Друга четвірка показує з'єднання у зворотному напрямку після трансляції. Маршрутизатор home використовує ці дані, щоб правильно повертати відповіді від сервера до комп'ютера.
+
+2. Сервер з'єднувався з адресою `home`, а в дампі кроку 4.3 сегмент SYN адресовано вашому вузлу. Де і за яким правилом змінено адресу одержувача?
+
+Адресу одержувача змінив маршрутизатор home за правилом DNAT у ланцюжку PREROUTING. Зовнішній порт 9287 перенаправляється на адресу комп'ютера 192.168.35.114 і той самий порт 9287. Тому в дампі на pc сегмент SYN уже адресований безпосередньо моєму вузлу.
+
+3. Чому з'єднання на порт `P + 1` відхилено, хоча на `pc` цей порт прослуховувався? Який вузол відповів відмовою?
+
+З'єднання на порт 9288 було відхилено, тому що на маршрутизаторі home для нього немає правила переадресації. Запит не дійшов до порту, який прослуховувався на pc. Відмову надіслав сервер srv, який не зміг встановити з'єднання з потрібним портом.
+
+4. Зовнішня адреса `home` належить діапазону 100.64.0.0/10. Що це означає для абонента з такою адресою в реальній мережі?
+
+Адреса `100.123.219.74` належить до спеціального діапазону, який використовують інтернет-провайдери. Це означає, що абонент не має власної публічної IP-адреси, а ділить одну зовнішню адресу з іншими абонентами. Тому підключитися до нього напряму з Інтернету зазвичай неможливо.
+
+## Завдання 5. Діагностика за повідомленнями ICMP
+
+Вивід кроку 5.1 (дозволено скоротити повтори однакових рядків `ping`, позначивши пропуск `…`):
+
+```
+root@pc:/lab/work# for t in $T1 $T2 $T3 $T4 $T5 $T6; do
+  echo "=== $t"
+  ping -c 3 -W 4 $t | grep -vE '^$|^PING|^rtt'
+  curl -sS -o /dev/null --connect-timeout 5 -m 6 -w 'code=%{http_code} total=%{time_total}\n' http://$t/ 2>&1
+  traceroute -n -q 1 -w 1 -m 6 $t | tail -n +2
+done
+=== 198.51.100.175
+--- 198.51.100.175 ping statistics ---
+3 packets transmitted, 0 received, 100% packet loss, time 2042ms
+curl: (28) Failed to connect to 198.51.100.175 port 80 after 5002 ms: Timeout was reached
+code=000 total=5.002058
+ 1  192.168.35.65  0.081 ms
+ 2  100.123.219.73  0.041 ms
+ 3  *
+ 4  *
+ 5  *
+ 6  *
+=== 198.51.100.87
+From 100.123.219.73 icmp_seq=1 Destination Host Unreachable
+From 100.123.219.73 icmp_seq=2 Destination Host Unreachable
+From 100.123.219.73 icmp_seq=3 Destination Host Unreachable
+--- 198.51.100.87 ping statistics ---
+3 packets transmitted, 0 received, +3 errors, 100% packet loss, time 2077ms
+pipe 3
+curl: (7) Failed to connect to 198.51.100.87 port 80 after 3066 ms: Couldn't connect to server
+code=000 total=3.066038
+ 1  192.168.35.65  0.046 ms
+ 2  100.123.219.73  0.036 ms
+ 3  *
+ 4  *
+ 5  *
+ 6  *
+=== 192.0.2.199
+From 100.123.219.73 icmp_seq=1 Time to live exceeded
+From 100.123.219.73 icmp_seq=2 Time to live exceeded
+From 100.123.219.73 icmp_seq=3 Time to live exceeded
+--- 192.0.2.199 ping statistics ---
+3 packets transmitted, 0 received, +3 errors, 100% packet loss, time 2064ms
+curl: (7) Failed to connect to 192.0.2.199 port 80 after 0 ms: Couldn't connect to server
+code=000 total=0.000253
+ 1  192.168.35.65  0.044 ms
+ 2  100.123.219.73  0.033 ms
+ 3  198.51.100.227  0.035 ms
+ 4  100.123.219.73  0.031 ms
+ 5  198.51.100.227  0.039 ms
+ 6  100.123.219.73  0.039 ms
+=== 198.51.100.169
+From 100.123.219.73 icmp_seq=1 Packet filtered
+From 100.123.219.73 icmp_seq=2 Packet filtered
+From 100.123.219.73 icmp_seq=3 Packet filtered
+--- 198.51.100.169 ping statistics ---
+3 packets transmitted, 0 received, +3 errors, 100% packet loss, time 2034ms
+curl: (7) Failed to connect to 198.51.100.169 port 80 after 0 ms: Couldn't connect to server
+code=000 total=0.000130
+ 1  192.168.35.65  0.036 ms
+ 2  100.123.219.73  0.033 ms
+ 3  100.123.219.73  0.026 ms !X
+=== 198.51.100.214
+64 bytes from 198.51.100.214: icmp_seq=1 ttl=62 time=0.096 ms
+64 bytes from 198.51.100.214: icmp_seq=2 ttl=62 time=0.078 ms
+64 bytes from 198.51.100.214: icmp_seq=3 ttl=62 time=0.076 ms
+--- 198.51.100.214 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2036ms
+code=200 total=0.000728
+ 1  192.168.35.65  0.035 ms
+ 2  100.123.219.73  0.023 ms
+ 3  198.51.100.214  0.025 ms
+=== 198.51.100.11
+--- 198.51.100.11 ping statistics ---
+3 packets transmitted, 0 received, 100% packet loss, time 2034ms
+code=200 total=0.000883
+ 1  192.168.35.65  0.044 ms
+ 2  100.123.219.73  0.055 ms
+ 3  198.51.100.11  0.041 ms
+```
+
+| Адреса | Результат `ping` | Помилка `curl` і `total` | Останній крок `traceroute` | Хто надіслав ICMP | Спосіб поведінки |
+|---|---|---|---|---|---|
+| T1 |100% втрат, відповіді немає |Timeout was reached, 5.002 с |6 * |Ніхто, повідомлення немає |Пакети відкидаються без повідомлення |
+| T2 |Destination Host Unreachable |Couldn't connect to server, 3.066 с|6 * |isp (100.123.219.73) |Вузла немає в мережі одержувача|
+| T3 |Time to live exceeded |Couldn't connect to server, 0.000253 с |6 100.123.219.73 |isp (100.123.219.73)|Петля маршрутизації|
+| T4 |Packet filtered |Couldn't connect to server, 0.000130 с | 3 100.123.219.73 !X|isp (100.123.219.73)|Пакети відхиляються з повідомленням ICMP |
+| T5 |3 відповіді, 0% втрат |Помилки немає, code=200, 0.000728 с |3 198.51.100.214 |198.51.100.214	 |Вузол працює |
+| T6 |100% втрат, відповіді немає|Помилки немає, code=200, 0.000883 с |3 198.51.100.11 |Ніхто, повідомлення немає | Вузол працює, але не відповідає на ping|
+
+Маршрут, що спричиняє петлю (рядок з `lg … route`):192.0.2.0/24 via 198.51.100.227 dev dc0
+
+1. Дві адреси не відповідають на `ping` без жодного повідомлення. Як ви розрізнили, яка з них працює, а пакети до якої відкидаються?
+
+Я розрізнила їх за результатами curl і traceroute. Адреса T6 (198.51.100.11) працює, оскільки curl отримав code=200, а traceroute дійшов до неї. Адреса T1 (198.51.100.175) відкидає пакети, оскільки curl завершився тайм-аутом, а traceroute після другого вузла не отримав відповідей.
+
+2. Чому `curl` отримує відмову від адреси, якої немає в мережі, приблизно через 3 с, а від адреси з фільтрацією — одразу? Що відбувається протягом цих 3 с і на якому вузлі?
+
+Для адреси T2 (198.51.100.87) маршрутизатор isp намагається знайти пристрій у своїй мережі за допомогою ARP. Оскільки пристрою немає, маршрутизатор чекає відповіді приблизно 3 секунди, а потім надсилає повідомлення Destination Host Unreachable. Для адреси T4 (198.51.100.169) маршрутизатор одразу надсилає повідомлення Packet filtered, тому curl отримує відмову майже миттєво.
+
+3. Для петлі маршрутизації всі повідомлення Time Exceeded у `ping` надходять від одного вузла. Поясніть чому, порахувавши значення TTL на кожному кроці.
+
+Пакет починає рух із TTL=64. На першому кроці home зменшує TTL до 63, на другому isp — до 62, на третьому srv — до 61. Далі пакети ходять між srv та isp, і на кожному переході TTL зменшується на 1. Оскільки TTL досягає нуля на маршрутизаторі isp, саме він надсилає повідомлення Time to live exceeded для кожного запиту ping.
+
+4. Для однієї з адрес `traceroute` досягає одержувача, хоча `ping` відповідей не отримує. Чому це можливо? Підказка: чим `traceroute` у Linux перевіряє досягнення одержувача?
+
+traceroute у Linux за замовчуванням використовує UDP-пакети, а ping — ICMP Echo-запити. Тому вузол може не відповідати на ping, але відповідати на UDP-пакети. У моєму випадку T6 не відповідає на ping, але traceroute доходить до нього, а curl отримує HTTP-код 200.
+
+## Завдання 6. MTU шляху
+
+Вивід кроків 6.1 і 6.2:
+6.1
+```
+root@pc:/lab/work# ping -c 1 -M do -s 1472 $SRV
+ip route get $SRV
+ping -c 1 -M do -s <M − 28> $SRV | sed -n 2p
+ping -c 1 -M do -s <M − 27> $SRV
+tracepath -n $SRV
+PING 198.51.100.227 (198.51.100.227) 1472(1500) bytes of data.
+From 192.168.35.65 icmp_seq=1 Frag needed and DF set (mtu = 1452)
+
+--- 198.51.100.227 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+
+198.51.100.227 via 192.168.35.65 dev eth0 src 192.168.35.114 uid 0 
+    cache expires 599sec mtu 1452 
+bash: M: No such file or directory
+bash: M: No such file or directory
+ 1?: [LOCALHOST]                      pmtu 1500
+ 1:  192.168.35.65                                         0.067ms 
+ 1:  192.168.35.65                                         0.022ms 
+ 2:  192.168.35.65                                         0.018ms pmtu 1452
+ 2:  100.123.219.73                                        0.275ms 
+ 3:  198.51.100.227                                        0.091ms reached
+     Resume: pmtu 1452 hops 3 back 3 
+
+ping -c 1 -M do -s 1472 $SRV
+ip route get $SRV
+ping -c 1 -M do -s 1424 $SRV | sed -n 2p
+ping -c 1 -M do -s 1425 $SRV
+tracepath -n $SRV
+PING 198.51.100.227 (198.51.100.227) 1472(1500) bytes of data.
+ping: local error: message too long, mtu=1452
+
+--- 198.51.100.227 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+
+198.51.100.227 via 192.168.35.65 dev eth0 src 192.168.35.114 uid 0 
+    cache expires 393sec mtu 1452 
+1432 bytes from 198.51.100.227: icmp_seq=1 ttl=62 time=0.108 ms
+PING 198.51.100.227 (198.51.100.227) 1425(1453) bytes of data.
+ping: local error: message too long, mtu=1452
+
+--- 198.51.100.227 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+
+ 1?: [LOCALHOST]                      pmtu 1500
+ 1:  192.168.35.65                                         0.072ms 
+ 1:  192.168.35.65                                         0.020ms 
+ 2:  192.168.35.65                                         0.020ms pmtu 1452
+ 2:  100.123.219.73                                        0.044ms 
+ 3:  198.51.100.227                                        0.048ms reached
+     Resume: pmtu 1452 hops 3 back 3 
+
+```
+6.2
+```
+root@pc:/lab/work# ping -c 2 -W 1 -M do -s 1472 $INTRA
+PING 172.22.114.186 (172.22.114.186) 1472(1500) bytes of data.
+
+--- 172.22.114.186 ping statistics ---
+2 packets transmitted, 0 received, 100% packet loss, time 1005ms
+
+root@pc:/lab/work# printf '1400: '; ping -c 1 -W 1 -M do -s 1400 $INTRA | grep -c 'bytes from'
+1400: 0
+
+root@pc:/lab/work# ip route get $INTRA
+tracepath -n -m 4 $INTRA
+lg vpn link
+lg vpn filter
+172.22.114.186 via 192.168.35.79 dev eth0 src 192.168.35.114 uid 0 
+    cache 
+ 1?: [LOCALHOST]                      pmtu 1500
+ 1:  192.168.35.79                                         0.066ms 
+ 1:  192.168.35.79                                         0.022ms 
+ 2:  no reply
+ 3:  no reply
+ 4:  no reply
+     Too many hops: pmtu 1500
+     Resume: pmtu 1500 
+lo       mtu 65536  UNKNOWN
+corp0    mtu 1280   UP
+lan0     mtu 1500   UP
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-A OUTPUT -p icmp -m icmp --icmp-type 3/4 -j DROP
+```
+Спроби пошуку межі для `intra`:
+
+| № | Обсяг даних `-s` | Відповідь отримано (1 / 0) |
+|---|---|---|
+| 1 | 1400 |0 |
+|2 |1300| 0|
+| 3|1200 | 1|
+|4 |1250 | 1|
+| 5|1275 | 0|
+|6 |1262 | 0|
+| 7|1256 | 0|
+|8 |1253 | 0|
+| 9|1251 | 1|
+| 10|1252 |1 |
+
+| Показник | `srv` | `intra` |
+|---|---|---|
+| Найбільший обсяг даних, що проходить | 1424 байти|1252 байти |
+| MTU шляху |1452 байти |1280 байти |
+| Вузол, на якому шлях звужується | home (192.168.35.65)|vpn, інтерфейс corp0 |
+| Чи надійшло повідомлення Fragmentation Needed |так |ні |
+| Значення `mtu` у `ip route get` після перевірки | 1452|Не відображає |
+
+Вивід кроків 6.3 і 6.4:
+
+```
+root@pc:/lab/work# head -c 1000000 /dev/zero > up.bin
+for u in http://$SRV/ http://$INTRA/; do
+  curl -sS -m 10 --data-binary @up.bin -w "code=%{http_code} sent=%{size_upload} time=%{time_total}\n" $u
+done
+srv: received 1000000 bytes
+code=200 sent=1000000 time=0.003123
+curl: (28) Operation timed out after 10002 milliseconds with 0 bytes received
+code=000 sent=65536 time=10.002622
+
+root@pc:/lab/work# ip route change 172.22.0.0/16 via $VPN mtu 1280
+ip route
+curl -sS -m 10 --data-binary @up.bin -w "code=%{http_code} sent=%{size_upload} time=%{time_total}\n" http://$INTRA/
+default via 192.168.35.65 dev eth0 
+172.22.0.0/16 via 192.168.35.79 dev eth0 mtu 1280 
+192.168.35.64/26 dev eth0 proto kernel scope link src 192.168.35.114 
+intra: received 1000000 bytes
+code=200 sent=1000000 time=0.002156
+```
+
+1. Яке значення MTU має інтерфейс `home`, через який проходить пакет до `srv`? Підтвердіть виводом `lg`.
+
+MTU шляху до `srv` становить 1452 байти. Це видно з повідомлення маршрутизатора `home` про необхідність зменшити розмір пакета. Адреса `192.168.35.65` належить маршрутизатору `home`.
+
+```
+192.168.35.65 icmp_seq=1 Frag needed and DF set (mtu = 1452)
+```
+
+2. Чому команда з обсягом `M − 27` не надіслала жодного пакета в мережу, а одразу повідомила про помилку?
+
+Тому що при M = 1452 обсяг даних становив 1425 байтів. Разом із заголовками IP та ICMP пакет мав розмір 1453 байти, що перевищує MTU шляху на 1 байт. Операційна система одразу визначила, що пакет завеликий, і не стала надсилати його в мережу.
+
+3. Чому до `intra` повідомлення Fragmentation Needed не надійшло? Наведіть рядок `lg`, що це пояснює.
+
+Повідомлення Fragmentation Needed до pc не надійшло, тому що на маршрутизаторі vpn налаштовано правило, яке блокує такі ICMP-повідомлення. Це видно у виводі lg vpn filter.
+```
+-A OUTPUT -p icmp -m icmp --icmp-type 3/4 -j DROP
+```
+
+4. Канал між `home` і `isp` теж вужчий за 1500 байтів, але надсилання 1 МБ на `srv` у кроці 6.3 вдалося. Чому?
+
+Тому що для з'єднання із srv працює визначення MTU шляху. Після отримання повідомлення про необхідність зменшити пакет TCP може підлаштувати розмір сегментів під MTU 1452 байти. Тому всі 1 000 000 байтів вдалося передати.
+
+5. Чому обмеження MTU маршруту на `pc` у кроці 6.4 усунуло проблему? Які два способи усунення на маршрутизаторі `vpn` були б кращими і чому?
+
+Обмеження MTU на pc до 1280 байтів допомогло, тому що пакети почали проходити через vpn без проблем. На маршрутизаторі vpn краще було б дозволити ICMP-повідомлення Fragmentation Needed або налаштувати MSS clamping, щоб TCP автоматично використовував менший розмір пакетів.
+```
+corp0    mtu 1280 UP
+lan0     mtu 1500 UP
+-A OUTPUT -p icmp -m icmp --icmp-type 3/4 -j DROP
+```
+## Висновки
+
+**Що виявилося несподіваним.** Результат, який не збігся з очікуванням, і рядок виводу, де це видно:
+Несподіваним виявилося те, що під час перевірки MTU до `intra` повідомлення Fragmentation Needed не надходило через блокування ICMP на маршрутизаторі `vpn`. Через це передавання файлу розміром 1 МБ завершувалося тайм-аутом. Після встановлення MTU 1280 для маршруту на `pc` файл передався успішно.
+```
+-A OUTPUT -p icmp -m icmp --icmp-type 3/4 -j DROP
+```
+```
+curl: (28) Operation timed out after 10002 milliseconds with 0 bytes received
+code=000 sent=65536 time=10.002622
+```
+**Яке питання залишилося без відповіді.** Що саме не вдалося пояснити; до якого рядка виводу це стосується; що вже перевірено і що з'ясувати не вдалося:
+Залишилося питання, чому після створення інтерфейсу `ov0` не вдалося підключитися до вузла. Я перевірила маршрути, але так і не зрозуміла, чому з’являється ця помилка.(3 завдання)
+```
+Destination Host Unreachable
+```
+## Декларація використання ШІ
+
+Використовувалися інструменти ШІ:так 
+
+<!-- Якщо так, заповнити таблицю: один рядок на кожне звернення, що вплинуло на звіт. Промпт наводити дослівно. -->
+
+| № | Інструмент | Промпт (дослівно) | Що використано у звіті і що змінено самостійно |
+|---|---|---|---|
+| 1 |ChatGPT-6 |	Перевір, чи правильно я визначила це за отриманими виводами команд.(Завдання 6)|Використано пояснення для перевірки результатів. Значення та виводи взято зі своєї роботи. |
+| 2 |ChatGPT-6 |Перевір мої відповіді на наявність помилок. Чи правильно я визначила?(завдання 5) |Використано зауваження щодо помилок і уточнено пояснення. Остаточні відповіді звірено з власними результатами |
+| 3 |ChatGPT-6 |Поясни питання (Завдання 3та5) |Використано пояснення для кращого розуміння завдання |
+| 4 |ChatGPT-6 |Перевір повністю мою лабораторну роботу на наявність помилок. Подивись, чи правильно виконані завдання, чи збігаються відповіді з виводами команд і чи немає неправильних висновків.|Використано зауваження для виправлення|
